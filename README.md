@@ -2,6 +2,8 @@
 
 給球員與教練使用的瀏覽器端羽球分析工具。支援即時鏡頭、上傳影片與內建範例球局，並同時處理單打與雙打。
 
+網站：https://tiongwy.github.io/badminton-shot-analysis/
+
 ## 功能
 
 - 即時鏡頭分析：`getUserMedia`、前後鏡頭切換、FPS／解析度、開始／暫停／錄影，以及無權限時的友善備援。
@@ -12,7 +14,7 @@
 - 分析模組：球種分類、落點熱區、球員移動與回中速度、回合失分原因、即時與賽後戰術建議。
 - 本機儲存（IndexedDB / localStorage）與 JSON / CSV 匯出。
 
-本專案不依賴付費 API。羽球速度極快，自動追蹤僅供輔助；正式統計請搭配手動標記。
+本專案不依賴付費 API。羽球速度極快，自動追蹤僅供輔助；正式統計請搭配手動標記。分析資料只留在瀏覽器本機。
 
 ## 本機執行
 
@@ -31,4 +33,4 @@ npm run build
 npm run test:e2e
 ```
 
-請勿在未取得明確同意前公開部署。
+GitHub Pages 使用 `GITHUB_PAGES=true npm run build`，網站路徑是 `/badminton-shot-analysis/`。
