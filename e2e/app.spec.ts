@@ -1,0 +1,110 @@
+import { expect, test, type Page } from '@playwright/test'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), '../public/fixtures/sample-rally.webm')
+
+async function collectErrors(page: Page): Promise<string[]> {
+  const errors: string[] = []
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`))
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(`console: ${msg.text()}`)
+  })
+  return errors
+}
+
+test.describe('羽球球路即時分析', () => {
+  test('loads demo mode and renders analysis modules', async ({ page }, testInfo) => {
+    const errors = await collectErrors(page)
+    await page.goto('/')
+    await expect(page.getByTestId('app-root')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '羽球球路即時分析' })).toBeVisible()
+    await expect(page.getByTestId('demo-feed')).toBeVisible()
+    await expect(page.getByTestId('court-canvas')).toBeVisible()
+    await expect(page.getByTestId('live-cue')).not.toBeEmpty()
+    await expect(page.getByTestId('tracking-confidence')).toContainText('追蹤信心')
+    await expect(page.getByTestId('heatmap-toggle')).toBeChecked()
+    await expect(page.getByTestId('panel-trajectory')).toBeVisible()
+
+    await page.getByTestId('tab-movement').click()
+    await expect(page.getByTestId('panel-movement')).toBeVisible()
+    await expect(page.getByTestId('panel-movement')).toContainText('移動距離')
+    await expect(page.getByTestId('panel-movement')).toContainText('回中')
+
+    await page.getByTestId('tab-rallies').click()
+    await expect(page.getByTestId('rally-log')).toBeVisible()
+    await expect(page.getByTestId('rally-log')).toContainText('回合')
+    await expect(page.getByTestId('cause-breakdown')).toBeVisible()
+
+    await page.getByTestId('tab-tactics').click()
+    await expect(page.getByTestId('tactics-report')).toBeVisible()
+    await expect(page.getByTestId('tactics-report')).toContainText('戰術建議')
+
+    await page.screenshot({
+      path: testInfo.outputPath(`demo-singles-${testInfo.project.name}.png`),
+      fullPage: true,
+    })
+    expect(errors, errors.join('\n')).toEqual([])
+  })
+
+  test('switches singles and doubles court overlays', async ({ page }) => {
+    const errors = await collectErrors(page)
+    await page.goto('/')
+    await page.getByTestId('format-doubles').click()
+    await expect(page.getByText('2D 球場 · 雙打邊線')).toBeVisible()
+    await expect(page.getByText('BWF 13.4m × 6.1m')).toBeVisible()
+    await page.getByTestId('tab-movement').click()
+    await expect(page.getByTestId('panel-movement')).toContainText('近端右')
+    await expect(page.getByTestId('panel-movement')).toContainText('遠端右')
+
+    await page.getByTestId('format-singles').click()
+    await expect(page.getByText('2D 球場 · 單打邊線')).toBeVisible()
+    await expect(page.getByText('BWF 13.4m × 5.18m')).toBeVisible()
+    expect(errors, errors.join('\n')).toEqual([])
+  })
+
+  test('supports playback controls, heatmap filters, and calibration handles', async ({ page }) => {
+    const errors = await collectErrors(page)
+    await page.goto('/')
+    await page.getByTestId('play-pause').click()
+    await page.getByTestId('speed-025').click()
+    await page.getByTestId('speed-05').click()
+    await page.getByTestId('frame-next').click()
+    await page.getByTestId('frame-prev').click()
+    await page.getByTestId('timeline').fill('2')
+    await page.getByTestId('heatmap-shot-filter').selectOption('smash')
+    await expect(page.getByTestId('calibration-handle-0')).toBeVisible()
+    await page.getByTestId('toggle-calibration').click()
+    await page.getByTestId('start-tag').click()
+    await expect(page.getByTestId('shot-tagger')).toContainText('請點擊起點與落點')
+    expect(errors, errors.join('\n')).toEqual([])
+  })
+
+  test('uploads a video and runs the canvas analysis flow', async ({ page }) => {
+    const errors = await collectErrors(page)
+    await page.goto('/')
+    await page.getByTestId('mode-upload').click()
+    await expect(page.getByTestId('upload-input')).toBeVisible()
+    await page.getByTestId('upload-input').setInputFiles(fixture)
+    await expect(page.getByTestId('upload-video')).toBeVisible()
+    await page.getByTestId('play-pause').click()
+    await page.waitForTimeout(800)
+    await expect(page.getByTestId('tracking-confidence')).toBeVisible()
+    await page.getByTestId('tab-tactics').click()
+    await expect(page.getByTestId('tactics-report')).toBeVisible()
+    expect(errors, errors.join('\n')).toEqual([])
+  })
+
+  test('camera mode surfaces permission or device fallback', async ({ page }) => {
+    const errors = await collectErrors(page)
+    await page.goto('/')
+    await page.getByTestId('mode-camera').click()
+    await expect(page.getByTestId('switch-camera')).toBeVisible()
+    await expect(page.getByTestId('camera-video')).toBeVisible()
+    const fallback = page.getByTestId('camera-error')
+    if (await fallback.count()) {
+      await expect(fallback).toContainText(/鏡頭|範例|影片/)
+    }
+    expect(errors.filter((e) => !/getUserMedia|Permission|NotAllowed|camera/i.test(e))).toEqual([])
+  })
+})

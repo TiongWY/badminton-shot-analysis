@@ -1,0 +1,35 @@
+:root {
+  color-scheme: dark;
+  --bg: #081018;
+  --bg-elev: #101a28;
+  --bg-card: #142233;
+  --line: #2a3d55;
+  --text: #e8eef7;
+  --muted: #9bb0c7;
+  --accent: #f0c14b;
+  --teal: #3dd6c6;
+  --danger: #ff6b6b;
+  --near: #4fd1c5;
+  --far: #f6ad55;
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; min-height: 100%; }
+body { background: radial-gradient(circle at top, #122033 0%, var(--bg) 48%); }
+button, select, input { font: inherit; }
+button {
+  background: #1b2c40;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.45rem 0.75rem;
+  cursor: pointer;
+}
+button.active, .seg button.active {
+  background: #24415f;
+  border-color: var(--accent);
+  color: #fff8e1;
+}

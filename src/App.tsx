@@ -1,0 +1,576 @@
+import { useEffect, useRef, useState } from 'react'
+import { AnalysisPanels } from './components/AnalysisPanels'
+import { CourtBoard } from './components/CourtBoard'
+import { VideoStage } from './components/VideoStage'
+import { defaultNormalizedCorners } from './lib/calibration'
+import { useCamera } from './hooks/useCamera'
+import { useTrackingLoop } from './hooks/useTrackingLoop'
+import { applyManualShot, recomputeRecoveries } from './lib/analysis'
+import { isInBounds } from './lib/court'
+import { demoDuration, generateDemoMatch } from './lib/demo/generateDemoMatch'
+import { downloadText, sessionToCsv, sessionToJson } from './lib/exportMatch'
+import { createId } from './lib/ids'
+import { deleteSession, listSessions, loadSession, saveSession } from './lib/persistence'
+import { classifyShot } from './lib/shotClassification'
+import { liveTacticalCue } from './lib/tactics'
+import type {
+  AnalysisTab,
+  CourtFormat,
+  HeatmapFilter,
+  InputMode,
+  MatchSession,
+  PlayerId,
+  Point,
+  PointLossCause,
+  Rally,
+  Shot,
+  ShotType,
+} from './types'
+import { CAUSE_LABELS, PLAYER_LABELS, SHOT_LABELS } from './types'
+import './App.css'
+
+const FRAME = 1 / 30
+
+export default function App() {
+  const [format, setFormat] = useState<CourtFormat>('singles')
+  const [mode, setMode] = useState<InputMode>('demo')
+  const [session, setSession] = useState<MatchSession>(() => generateDemoMatch('singles'))
+  const [time, setTime] = useState(0)
+  const [playing, setPlaying] = useState(true)
+  const [speed, setSpeed] = useState(1)
+  const [tab, setTab] = useState<AnalysisTab>('trajectory')
+  const [showHeatmap, setShowHeatmap] = useState(true)
+  const [showMovement, setShowMovement] = useState(true)
+  const [showCoverage, setShowCoverage] = useState(false)
+  const [heatmapFilter, setHeatmapFilter] = useState<HeatmapFilter>({})
+  const [calibrating, setCalibrating] = useState(true)
+  const [highlightShotId, setHighlightShotId] = useState<string | undefined>()
+  const [tagging, setTagging] = useState(false)
+  const [tagPoints, setTagPoints] = useState<Point[]>([])
+  const [tagType, setTagType] = useState<ShotType>('clear')
+  const [tagPlayer, setTagPlayer] = useState<PlayerId>('near-left')
+  const [tagCause, setTagCause] = useState<PointLossCause>('unknown')
+  const [uploadUrl, setUploadUrl] = useState<string | null>(null)
+  const [saved, setSaved] = useState<Array<Pick<MatchSession, 'id' | 'name' | 'format' | 'createdAt'>>>([])
+  const [status, setStatus] = useState('已載入內建範例球局，可直接檢視全部分析模組。')
+  const uploadVideoRef = useRef<HTMLVideoElement | null>(null)
+  const camera = useCamera(mode === 'camera')
+  const [uploadDuration, setUploadDuration] = useState(30)
+  const [uploadSize, setUploadSize] = useState({ width: 1280, height: 720 })
+  const [mediaSource, setMediaSource] = useState<HTMLVideoElement | null>(null)
+
+  const duration = mode === 'demo' ? demoDuration(session) : uploadDuration
+
+  useEffect(() => {
+    void listSessions().then(setSaved).catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    if (mode !== 'demo' || !playing) return
+    let raf = 0
+    let last = performance.now()
+    const tick = (now: number) => {
+      const dt = ((now - last) / 1000) * speed
+      last = now
+      setTime((prev) => {
+        const next = prev + dt
+        return next >= duration ? 0 : next
+      })
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [mode, playing, speed, duration])
+
+  useEffect(() => {
+    const video = uploadVideoRef.current
+    if (!video || mode !== 'upload') return
+    video.playbackRate = speed
+    if (playing) void video.play().catch(() => undefined)
+    else video.pause()
+  }, [mode, playing, speed, uploadUrl])
+
+  useEffect(() => {
+    const video = uploadVideoRef.current
+    if (!video || mode !== 'upload') return
+    const onTime = () => setTime(video.currentTime)
+    const onMeta = () => {
+      setUploadDuration(Number.isFinite(video.duration) ? video.duration : 30)
+      setUploadSize({ width: video.videoWidth || 1280, height: video.videoHeight || 720 })
+      setMediaSource(video)
+    }
+    video.addEventListener('timeupdate', onTime)
+    video.addEventListener('loadedmetadata', onMeta)
+    if (video.readyState >= 1) onMeta()
+    return () => {
+      video.removeEventListener('timeupdate', onTime)
+      video.removeEventListener('loadedmetadata', onMeta)
+    }
+  }, [mode, uploadUrl])
+
+  useEffect(() => {
+    if (mode === 'camera') setMediaSource(camera.videoRef.current)
+    else if (mode !== 'upload') setMediaSource(null)
+  }, [mode, camera.stream, camera.videoRef])
+
+  const tracking = useTrackingLoop({
+    enabled: mode !== 'demo' && playing,
+    source: mediaSource,
+    sourceWidth: mode === 'camera' ? camera.width || 1280 : uploadSize.width,
+    sourceHeight: mode === 'camera' ? camera.height || 720 : uploadSize.height,
+    calibration: session.calibration,
+    format,
+    rallyId: session.rallies[session.rallies.length - 1]?.id ?? 'live-rally',
+  })
+
+  useEffect(() => {
+    if (mode === 'demo' || tracking.autoShots.length === 0) return
+    setSession((prev) => {
+      const known = new Set(prev.shots.map((s) => `${s.t.toFixed(2)}-${s.landing.x.toFixed(2)}`))
+      const incoming = tracking.autoShots.filter(
+        (shot) => !known.has(`${shot.t.toFixed(2)}-${shot.landing.x.toFixed(2)}`),
+      )
+      if (incoming.length === 0) return prev
+      const shots = [...prev.shots, ...incoming]
+      const next = { ...prev, shots }
+      return { ...next, recoveries: recomputeRecoveries(next) }
+    })
+  }, [mode, tracking.autoShots])
+
+  const lastShot = [...session.shots].reverse().find((s) => s.t <= time + 0.05) ?? session.shots[session.shots.length - 1]
+  const lastRecovery = session.recoveries.find((r) => r.shotId === lastShot?.id)
+  const liveCue = lastShot
+    ? liveTacticalCue({
+        lastShotType: lastShot.type,
+        recoveryTimeSec: lastRecovery?.timeSec ?? (lastRecovery && !lastRecovery.recovered ? 1.8 : 0.7),
+        landingInBounds: lastShot.inBounds,
+        format,
+      })
+    : '等待第一拍開始，完成場地校正後即可分析。'
+
+  const confidence =
+    mode === 'demo'
+      ? session.shots.reduce((s, shot) => s + shot.confidence, 0) / Math.max(1, session.shots.length)
+      : tracking.snapshot.shuttleConfidence
+
+  const switchFormat = (next: CourtFormat) => {
+    setFormat(next)
+    if (mode === 'demo') {
+      const demo = generateDemoMatch(next)
+      setSession(demo)
+      setTime(0)
+      setHighlightShotId(undefined)
+      setStatus(`已切換為${next === 'singles' ? '單打' : '雙打'}範例球局。`)
+    } else {
+      setSession((prev) => ({ ...prev, format: next }))
+    }
+  }
+
+  const switchMode = (next: InputMode) => {
+    setMode(next)
+    setPlaying(next === 'demo')
+    setTime(0)
+    if (next === 'demo') {
+      const demo = generateDemoMatch(format)
+      setSession(demo)
+      setStatus('已載入內建範例球局。')
+    } else {
+      setSession({
+        id: createId('session'),
+        name: next === 'camera' ? '即時鏡頭分析' : '上傳影片分析',
+        createdAt: Date.now(),
+        format,
+        mode: next,
+        calibration: { imageCorners: defaultNormalizedCorners() },
+        shots: [],
+        rallies: [
+          {
+            id: 'live-rally',
+            index: 1,
+            shotIds: [],
+            winner: null,
+            pointLossCause: 'unknown',
+            startT: 0,
+            endT: 0,
+          },
+        ],
+        tracks: {},
+        recoveries: [],
+        score: { near: 0, far: 0 },
+      })
+      setStatus(next === 'camera' ? '請允許鏡頭權限，並拖曳四角完成場地校正。' : '請上傳影片並完成四點校正。')
+    }
+  }
+
+  const onUpload = (file: File | undefined) => {
+    if (!file) return
+    if (uploadUrl) URL.revokeObjectURL(uploadUrl)
+    const url = URL.createObjectURL(file)
+    setUploadUrl(url)
+    setMode('upload')
+    setPlaying(false)
+    setStatus(`已載入影片：${file.name}。可播放並進行自動追蹤或手動標記。`)
+  }
+
+  const commitTag = () => {
+    if (tagPoints.length < 2) return
+    const origin = tagPoints[0]!
+    const landing = tagPoints[1]!
+    const classified = classifyShot({
+      origin,
+      landing,
+      speedMps: 30,
+      durationSec: 0.7,
+      peakHeight: 0.5,
+      hitterSide: tagPlayer.startsWith('near') ? 'near' : 'far',
+      format,
+    })
+    const rallyId = session.rallies[session.rallies.length - 1]?.id ?? 'manual-rally'
+    const shot: Shot = {
+      id: createId('manual'),
+      rallyId,
+      t: time,
+      playerId: tagPlayer,
+      type: tagType || classified.type,
+      origin,
+      landing,
+      trajectory: [origin, landing].map((p, i) => ({ ...p, t: time + i * 0.4 })),
+      speedMps: 30,
+      confidence: 1,
+      source: 'manual',
+      inBounds: isInBounds(landing, format),
+      edited: true,
+    }
+    setSession((prev) => {
+      const next = applyManualShot(prev, shot)
+      const rallies = next.rallies.map((rally, idx) =>
+        idx === next.rallies.length - 1
+          ? {
+              ...rally,
+              shotIds: [...rally.shotIds, shot.id],
+              pointLossCause: tagCause,
+              endT: time,
+            }
+          : rally,
+      )
+      return { ...next, rallies }
+    })
+    setTagPoints([])
+    setTagging(false)
+    setStatus('已加入手動標記球路。')
+  }
+
+  const persist = async () => {
+    await saveSession(session)
+    setSaved(await listSessions())
+    setStatus('球局已儲存在本機。')
+  }
+
+  return (
+    <div className="app" data-testid="app-root">
+      <header className="topbar">
+        <div>
+          <p className="eyebrow">羽球戰術實驗室</p>
+          <h1>羽球球路即時分析</h1>
+        </div>
+        <div className="top-actions">
+          <div className="seg" role="group" aria-label="賽制">
+            <button type="button" className={format === 'singles' ? 'active' : ''} data-testid="format-singles" onClick={() => switchFormat('singles')}>
+              單打
+            </button>
+            <button type="button" className={format === 'doubles' ? 'active' : ''} data-testid="format-doubles" onClick={() => switchFormat('doubles')}>
+              雙打
+            </button>
+          </div>
+          <div className="seg" role="group" aria-label="輸入模式">
+            <button type="button" className={mode === 'demo' ? 'active' : ''} data-testid="mode-demo" onClick={() => switchMode('demo')}>
+              內建範例
+            </button>
+            <button type="button" className={mode === 'camera' ? 'active' : ''} data-testid="mode-camera" onClick={() => switchMode('camera')}>
+              即時鏡頭
+            </button>
+            <button type="button" className={mode === 'upload' ? 'active' : ''} data-testid="mode-upload" onClick={() => switchMode('upload')}>
+              上傳影片
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="cue-banner" data-testid="live-cue">
+        {liveCue}
+      </div>
+      <p className="status-line">{status}</p>
+
+      <main className="layout">
+        <section className="stage-col">
+          <VideoStage
+            mode={mode}
+            session={session}
+            time={time}
+            format={format}
+            calibration={session.calibration}
+            calibrating={calibrating}
+            cameraVideoRef={camera.videoRef}
+            uploadVideoRef={uploadVideoRef}
+            uploadUrl={uploadUrl}
+            cameraError={camera.error}
+            trackingConfidence={confidence}
+            onCornersChange={(corners) =>
+              setSession((prev) => ({ ...prev, calibration: { imageCorners: corners } }))
+            }
+            onStageClick={(_image, court) => {
+              if (!tagging || !court) return
+              setTagPoints((prev) => (prev.length >= 2 ? [court] : [...prev, court]))
+            }}
+          />
+
+          <div className="controls">
+            <button type="button" data-testid="play-pause" onClick={() => setPlaying((v) => !v)}>
+              {playing ? '暫停' : '開始'}
+            </button>
+            <button type="button" data-testid="speed-025" onClick={() => setSpeed(0.25)}>
+              0.25x
+            </button>
+            <button type="button" data-testid="speed-05" onClick={() => setSpeed(0.5)}>
+              0.5x
+            </button>
+            <button type="button" data-testid="speed-1" onClick={() => setSpeed(1)}>
+              1x
+            </button>
+            <button
+              type="button"
+              data-testid="frame-prev"
+              onClick={() => stepFrame(-1, mode, uploadVideoRef.current, setTime, duration)}
+            >
+              上一幀
+            </button>
+            <button
+              type="button"
+              data-testid="frame-next"
+              onClick={() => stepFrame(1, mode, uploadVideoRef.current, setTime, duration)}
+            >
+              下一幀
+            </button>
+            <button type="button" data-testid="toggle-calibration" onClick={() => setCalibrating((v) => !v)}>
+              {calibrating ? '完成校正' : '四點校正'}
+            </button>
+            {mode === 'camera' && (
+              <>
+                <button type="button" data-testid="switch-camera" onClick={camera.switchCamera}>
+                  切換鏡頭
+                </button>
+                <button
+                  type="button"
+                  data-testid="record-toggle"
+                  onClick={() => (camera.recording ? camera.stopRecording() : camera.startRecording())}
+                >
+                  {camera.recording ? '停止錄影' : '開始錄影'}
+                </button>
+                <span className="meta" data-testid="camera-meta">
+                  {camera.fps || tracking.snapshot.fps} FPS · {camera.width}×{camera.height}
+                </span>
+              </>
+            )}
+            {mode === 'upload' && (
+              <label className="file-btn">
+                選擇影片
+                <input
+                  data-testid="upload-input"
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime,.mov,.mp4,.webm"
+                  onChange={(e) => onUpload(e.target.files?.[0])}
+                />
+              </label>
+            )}
+          </div>
+
+          <div className="timeline">
+            <input
+              data-testid="timeline"
+              type="range"
+              min={0}
+              max={duration}
+              step={0.01}
+              value={Math.min(time, duration)}
+              onChange={(e) => {
+                const next = Number(e.target.value)
+                setTime(next)
+                if (uploadVideoRef.current && mode === 'upload') uploadVideoRef.current.currentTime = next
+              }}
+            />
+            <div className="markers">
+              {session.rallies.map((rally) => (
+                <button
+                  key={rally.id}
+                  type="button"
+                  className="marker rally"
+                  style={{ left: `${(rally.startT / Math.max(duration, 0.1)) * 100}%` }}
+                  onClick={() => setTime(rally.startT)}
+                  title={`第 ${rally.index} 回合`}
+                />
+              ))}
+              {session.shots.map((shot) => (
+                <span
+                  key={shot.id}
+                  className="marker shot"
+                  style={{ left: `${(shot.t / Math.max(duration, 0.1)) * 100}%` }}
+                />
+              ))}
+            </div>
+            <p className="meta">
+              {time.toFixed(2)}s / {duration.toFixed(2)}s · {speed}x
+            </p>
+          </div>
+
+          <div className="tagger" data-testid="shot-tagger">
+            <button type="button" data-testid="start-tag" onClick={() => { setTagging(true); setTagPoints([]) }}>
+              手動標記球路
+            </button>
+            <span>{tagging ? `請點擊起點與落點（${tagPoints.length}/2）` : '自動追蹤不穩時可手動補正'}</span>
+            <select value={tagPlayer} onChange={(e) => setTagPlayer(e.target.value as PlayerId)}>
+              {(format === 'singles' ? (['near-left', 'far-left'] as PlayerId[]) : (['near-left', 'near-right', 'far-left', 'far-right'] as PlayerId[])).map((id) => (
+                <option key={id} value={id}>
+                  {PLAYER_LABELS[id]}
+                </option>
+              ))}
+            </select>
+            <select value={tagType} onChange={(e) => setTagType(e.target.value as ShotType)} data-testid="tag-shot-type">
+              {Object.entries(SHOT_LABELS).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <select value={tagCause} onChange={(e) => setTagCause(e.target.value as PointLossCause)}>
+              {Object.entries(CAUSE_LABELS).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <button type="button" data-testid="commit-tag" onClick={commitTag} disabled={tagPoints.length < 2}>
+              確認標記
+            </button>
+          </div>
+        </section>
+
+        <section className="court-col">
+          <div className="court-head">
+            <h2>2D 球場 · {format === 'singles' ? '單打邊線' : '雙打邊線'}</h2>
+            <p>BWF 13.4m × {format === 'singles' ? '5.18m' : '6.1m'}</p>
+          </div>
+          <CourtBoard
+            session={session}
+            time={time}
+            format={format}
+            showHeatmap={showHeatmap}
+            heatmapFilter={heatmapFilter}
+            showMovement={showMovement}
+            showCoverage={showCoverage}
+            highlightShotId={highlightShotId}
+            liveShuttle={mode === 'demo' ? null : tracking.snapshot.shuttle}
+            tagging={tagging}
+            tagPoints={tagPoints}
+            onCourtClick={(court) => {
+              if (!tagging) return
+              setTagPoints((prev) => (prev.length >= 2 ? [court] : [...prev, court]))
+            }}
+          />
+          <div className="session-tools">
+            <button type="button" data-testid="save-session" onClick={() => void persist()}>
+              儲存球局
+            </button>
+            <button
+              type="button"
+              data-testid="export-json"
+              onClick={() => downloadText(`${session.name}.json`, sessionToJson(session), 'application/json')}
+            >
+              匯出 JSON
+            </button>
+            <button
+              type="button"
+              data-testid="export-csv"
+              onClick={() => downloadText(`${session.name}.csv`, sessionToCsv(session), 'text/csv')}
+            >
+              匯出 CSV
+            </button>
+          </div>
+          {saved.length > 0 && (
+            <ul className="saved-list" data-testid="saved-sessions">
+              {saved.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void loadSession(item.id).then((loaded) => {
+                        if (!loaded) return
+                        setSession(loaded)
+                        setFormat(loaded.format)
+                        setMode(loaded.mode)
+                        setStatus(`已載入儲存球局：${loaded.name}`)
+                      })
+                    }}
+                  >
+                    {item.name}
+                  </button>
+                  <button type="button" onClick={() => void deleteSession(item.id).then(() => listSessions().then(setSaved))}>
+                    刪除
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </main>
+
+      <AnalysisPanels
+        tab={tab}
+        session={session}
+        format={format}
+        heatmapFilter={heatmapFilter}
+        showHeatmap={showHeatmap}
+        showMovement={showMovement}
+        showCoverage={showCoverage}
+        selectedShotId={highlightShotId}
+        onTab={setTab}
+        onHeatmap={setShowHeatmap}
+        onMovement={setShowMovement}
+        onCoverage={setShowCoverage}
+        onFilter={setHeatmapFilter}
+        onSelectShot={(shot) => {
+          setHighlightShotId(shot.id)
+          setTime(shot.t)
+        }}
+        onSelectRally={(rally: Rally) => setTime(rally.startT)}
+        onEditShot={(shotId, type) =>
+          setSession((prev) => ({
+            ...prev,
+            shots: prev.shots.map((shot) => (shot.id === shotId ? { ...shot, type, edited: true } : shot)),
+          }))
+        }
+        onTagRally={(rallyId, winner, cause) =>
+          setSession((prev) => ({
+            ...prev,
+            rallies: prev.rallies.map((rally) =>
+              rally.id === rallyId ? { ...rally, winner, pointLossCause: cause } : rally,
+            ),
+          }))
+        }
+      />
+    </div>
+  )
+}
+
+function stepFrame(
+  dir: number,
+  mode: InputMode,
+  video: HTMLVideoElement | null,
+  setTime: (fn: (t: number) => number) => void,
+  duration: number,
+): void {
+  setTime((prev) => {
+    const next = Math.min(duration, Math.max(0, prev + dir * FRAME))
+    if (mode === 'upload' && video) video.currentTime = next
+    return next
+  })
+}
