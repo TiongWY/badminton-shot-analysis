@@ -43,7 +43,7 @@ export default function App() {
   const [showMovement, setShowMovement] = useState(true)
   const [showCoverage, setShowCoverage] = useState(false)
   const [heatmapFilter, setHeatmapFilter] = useState<HeatmapFilter>({})
-  const [calibrating, setCalibrating] = useState(true)
+  const [calibrating, setCalibrating] = useState(false)
   const [showBroadcast, setShowBroadcast] = useState(true)
   const [highlightShotId, setHighlightShotId] = useState<string | undefined>()
   const [tagging, setTagging] = useState(false)
@@ -171,6 +171,7 @@ export default function App() {
     setMode(next)
     setPlaying(next === 'demo')
     setTime(0)
+    setCalibrating(next !== 'demo')
     if (next === 'demo') {
       const demo = generateDemoMatch(format)
       setSession(demo)

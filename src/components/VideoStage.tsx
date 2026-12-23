@@ -166,23 +166,24 @@ export function VideoStage({
         }}
         onPointerUp={() => setDragIndex(null)}
       >
-        {pixelCorners.map((corner, index) => (
-          <button
-            key={index}
-            type="button"
-            className={`calib-handle ${calibrating ? 'active' : ''}`}
-            data-testid={`calibration-handle-${index}`}
-            style={{
-              left: `${(corner.x / size.w) * 100}%`,
-              top: `${(corner.y / size.h) * 100}%`,
-            }}
-            onPointerDown={(e) => {
-              e.stopPropagation()
-              setDragIndex(index)
-            }}
-            aria-label={`校正點 ${index + 1}`}
-          />
-        ))}
+        {calibrating &&
+          pixelCorners.map((corner, index) => (
+            <button
+              key={index}
+              type="button"
+              className="calib-handle active"
+              data-testid={`calibration-handle-${index}`}
+              style={{
+                left: `${(corner.x / size.w) * 100}%`,
+                top: `${(corner.y / size.h) * 100}%`,
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation()
+                setDragIndex(index)
+              }}
+              aria-label={`校正點 ${index + 1}`}
+            />
+          ))}
       </div>
       <BroadcastOverlay session={session} time={time} visible={showBroadcast} />
       <div

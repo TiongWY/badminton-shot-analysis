@@ -74,7 +74,7 @@ export function BroadcastOverlay({ session, time, visible }: Props) {
 
       <div className="broadcast-bottom">
         <section className="broadcast-panel broadcast-players" data-testid="broadcast-players">
-          <header>PLAYERS 球員移動</header>
+          <header>球員移動</header>
           <ul>
             {frame.players.map((player) => (
               <li key={player.id}>
@@ -91,7 +91,7 @@ export function BroadcastOverlay({ session, time, visible }: Props) {
         </section>
 
         <section className="broadcast-panel broadcast-shot-log" data-testid="broadcast-shot-log">
-          <header>SHOT LOG 擊球紀錄</header>
+          <header>擊球紀錄</header>
           {frame.shotLog.length === 0 ? (
             <p className="broadcast-empty">尚無擊球</p>
           ) : (
@@ -108,7 +108,7 @@ export function BroadcastOverlay({ session, time, visible }: Props) {
         </section>
 
         <section className="broadcast-panel broadcast-court-map" data-testid="broadcast-court-map">
-          <header>COURT MAP 場地位置</header>
+          <header>場地位置</header>
           <MiniCourtMap players={frame.players.map((p) => ({ id: p.id, court: p.court }))} />
         </section>
       </div>

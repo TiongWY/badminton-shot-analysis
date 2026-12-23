@@ -73,8 +73,11 @@ test.describe('羽球球路即時分析', () => {
     await page.getByTestId('frame-prev').click()
     await page.getByTestId('timeline').fill('2')
     await page.getByTestId('heatmap-shot-filter').selectOption('smash')
+    await expect(page.getByTestId('calibration-handle-0')).toHaveCount(0)
+    await page.getByTestId('toggle-calibration').click()
     await expect(page.getByTestId('calibration-handle-0')).toBeVisible()
     await page.getByTestId('toggle-calibration').click()
+    await expect(page.getByTestId('calibration-handle-0')).toHaveCount(0)
     await page.getByTestId('start-tag').click()
     await expect(page.getByTestId('shot-tagger')).toContainText('請點擊起點與落點')
     expect(errors, errors.join('\n')).toEqual([])
@@ -123,10 +126,19 @@ test.describe('羽球球路即時分析', () => {
     await expect(overlay).toContainText('擊球紀錄')
     await expect(overlay).toContainText('場地位置')
     await expect(page.getByTestId('broadcast-mini-court')).toBeVisible()
+    await expect(page.getByTestId('broadcast-court-map')).toContainText('場地位置')
+    await expect(page.getByTestId('broadcast-mini-court')).toBeInViewport()
     await expect(page.getByTestId('broadcast-players')).toContainText('近端左')
     await expect(page.getByTestId('broadcast-players')).toContainText('遠端右')
     await expect(page.getByTestId('broadcast-shot-speed')).toContainText('km/h')
-    await expect(page.getByTestId('calibration-handle-0')).toBeVisible()
+    // Finished calibration: handles stay hidden so they cannot cover HUD text.
+    await expect(page.getByTestId('calibration-handle-0')).toHaveCount(0)
+
+    const courtMapBox = await page.getByTestId('broadcast-court-map').boundingBox()
+    const stageBox = await page.getByTestId('video-stage').boundingBox()
+    expect(courtMapBox).toBeTruthy()
+    expect(stageBox).toBeTruthy()
+    expect(courtMapBox!.y + courtMapBox!.height).toBeLessThanOrEqual(stageBox!.y + stageBox!.height + 1)
 
     await page.screenshot({
       path: testInfo.outputPath(`broadcast-overlay-${testInfo.project.name}.png`),
