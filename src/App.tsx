@@ -44,6 +44,7 @@ export default function App() {
   const [showCoverage, setShowCoverage] = useState(false)
   const [heatmapFilter, setHeatmapFilter] = useState<HeatmapFilter>({})
   const [calibrating, setCalibrating] = useState(true)
+  const [showBroadcast, setShowBroadcast] = useState(true)
   const [highlightShotId, setHighlightShotId] = useState<string | undefined>()
   const [tagging, setTagging] = useState(false)
   const [tagPoints, setTagPoints] = useState<Point[]>([])
@@ -315,6 +316,7 @@ export default function App() {
             uploadUrl={uploadUrl}
             cameraError={camera.error}
             trackingConfidence={confidence}
+            showBroadcast={showBroadcast}
             onCornersChange={(corners) =>
               setSession((prev) => ({ ...prev, calibration: { imageCorners: corners } }))
             }
@@ -327,6 +329,14 @@ export default function App() {
           <div className="controls">
             <button type="button" data-testid="play-pause" onClick={() => setPlaying((v) => !v)}>
               {playing ? '暫停' : '開始'}
+            </button>
+            <button
+              type="button"
+              className={showBroadcast ? 'active' : ''}
+              data-testid="toggle-broadcast"
+              onClick={() => setShowBroadcast((v) => !v)}
+            >
+              {showBroadcast ? '隱藏轉播疊圖' : '顯示轉播疊圖'}
             </button>
             <button type="button" data-testid="speed-025" onClick={() => setSpeed(0.25)}>
               0.25x

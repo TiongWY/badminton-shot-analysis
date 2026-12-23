@@ -10,6 +10,7 @@ import { interpolateDemoFrame } from '../lib/demo/interpolate'
 import { applyHomography, computeHomography } from '../lib/homography'
 import { drawPerspectiveCourt, invertCalibration } from '../lib/draw'
 import { doublesCourtCorners } from '../lib/court'
+import { BroadcastOverlay } from './BroadcastOverlay'
 
 interface Props {
   mode: 'demo' | 'camera' | 'upload'
@@ -23,6 +24,7 @@ interface Props {
   uploadUrl: string | null
   cameraError: string | null
   trackingConfidence: number
+  showBroadcast: boolean
   onCornersChange: (corners: Calibration['imageCorners']) => void
   onStageClick?: (image: Point, court: Point | null) => void
 }
@@ -39,6 +41,7 @@ export function VideoStage({
   uploadUrl,
   cameraError,
   trackingConfidence,
+  showBroadcast,
   onCornersChange,
   onStageClick,
 }: Props) {
@@ -181,7 +184,11 @@ export function VideoStage({
           />
         ))}
       </div>
-      <div className="confidence-chip" data-testid="tracking-confidence">
+      <BroadcastOverlay session={session} time={time} visible={showBroadcast} />
+      <div
+        className={`confidence-chip ${showBroadcast ? 'with-broadcast' : ''}`}
+        data-testid="tracking-confidence"
+      >
         追蹤信心 {(trackingConfidence * 100).toFixed(0)}%
       </div>
     </div>

@@ -132,6 +132,14 @@ export const PLAYER_LABELS: Record<PlayerId, string> = {
   'far-right': '遠端右',
 }
 
+/** Distinct broadcast HUD colours (near-left, near-right, far-left, far-right). */
+export const PLAYER_COLORS: Record<PlayerId, string> = {
+  'near-left': '#5dade2',
+  'near-right': '#58d68d',
+  'far-left': '#e67e22',
+  'far-right': '#af7ac5',
+}
+
 export const SHOT_COLORS: Record<ShotType, string> = {
   clear: '#5dade2',
   smash: '#e74c3c',
