@@ -10,6 +10,10 @@ import {
 } from '../lib/draw'
 import { filterLandings, gaussianHeatmap, coverageHeatmap } from '../lib/heatmap'
 import { courtToCanvas } from '../lib/demo/interpolate'
+import {
+  selectShotsForTrajectoryView,
+  type TrajectoryViewMode,
+} from '../lib/trajectoryView'
 
 interface Props {
   session: MatchSession
@@ -24,6 +28,10 @@ interface Props {
   liveShuttle?: Point | null
   tagging: boolean
   tagPoints: Point[]
+  /** When false, analyzed trajectories stay hidden until the court is calibrated. */
+  showTrajectories?: boolean
+  trajectoryView?: TrajectoryViewMode
+  durationSec?: number
   onCourtClick?: (court: Point) => void
 }
 
@@ -40,6 +48,9 @@ export function CourtBoard({
   liveShuttle,
   tagging,
   tagPoints,
+  showTrajectories = true,
+  trajectoryView = 'rally',
+  durationSec,
   onCourtClick,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -63,8 +74,14 @@ export function CourtBoard({
       const samples = Object.values(session.tracks).flatMap((t) => t?.samples ?? [])
       drawHeatmapOverlay(ctx, width, height, coverageHeatmap(samples, 12, 22, format))
     }
-    if (showHeatmap) {
-      const landings = filterLandings(session.shots, heatmapFilter)
+    if (showHeatmap && showTrajectories) {
+      const landings = filterLandings(
+        selectShotsForTrajectoryView(session, time, trajectoryView === 'all' ? 'all' : trajectoryView, {
+          durationSec,
+          highlightShotId,
+        }),
+        heatmapFilter,
+      )
       drawHeatmapOverlay(ctx, width, height, gaussianHeatmap(landings, 12, 22, format))
     }
     if (showMovement) {
@@ -79,10 +96,13 @@ export function CourtBoard({
       )
     }
 
-    const visibleShots = highlightShotId
-      ? session.shots
-      : session.shots.filter((s) => s.t <= time + 0.05)
-    drawTrajectories(ctx, width, height, visibleShots.length ? visibleShots : session.shots, highlightShotId)
+    if (showTrajectories) {
+      const visibleShots = selectShotsForTrajectoryView(session, time, trajectoryView, {
+        durationSec,
+        highlightShotId,
+      })
+      drawTrajectories(ctx, width, height, visibleShots, highlightShotId)
+    }
 
     const frame = interpolateDemoFrame(session, time)
     const players = livePlayers && livePlayers.length > 0 ? livePlayers : frame.players
@@ -116,6 +136,9 @@ export function CourtBoard({
     livePlayers,
     liveShuttle,
     tagPoints,
+    showTrajectories,
+    trajectoryView,
+    durationSec,
   ])
 
   return (
@@ -141,4 +164,3 @@ export function CourtBoard({
     />
   )
 }
-

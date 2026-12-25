@@ -56,7 +56,7 @@ export function formatSpeedKmh(kmh: number | null): string {
 }
 
 export function formatDistanceM(metres: number | null): string {
-  if (metres == null || !Number.isFinite(metres)) return '—'
+  if (metres == null || !Number.isFinite(metres)) return '尚無追蹤'
   return `${metres.toFixed(1)} m`
 }
 
@@ -73,10 +73,22 @@ function samplesUpTo(samples: { t: number; x: number; y: number }[], t: number) 
  * Works for rear-baseline calibration because player positions stay in court metres;
  * the mini court map uses the same top-down mapping as CourtBoard.
  */
-export function buildBroadcastFrame(session: MatchSession, t: number): BroadcastFrame {
+export function buildBroadcastFrame(
+  session: MatchSession,
+  t: number,
+  options?: { durationSec?: number },
+): BroadcastFrame {
   const players = activePlayers(session.format)
   const nearIds = players.filter((id) => id.startsWith('near'))
   const farIds = players.filter((id) => id.startsWith('far'))
+  const duration = options?.durationSec
+  const validShots = session.shots.filter((s) => {
+    if (!Number.isFinite(s.t) || s.t < 0) return false
+    if (duration != null && Number.isFinite(duration) && duration > 0) {
+      return s.t <= duration + 0.05
+    }
+    return true
+  })
 
   const currentRally =
     session.rallies.find((r) => t >= r.startT && t <= r.endT + 0.45) ??
@@ -84,16 +96,16 @@ export function buildBroadcastFrame(session: MatchSession, t: number): Broadcast
     null
 
   const rallyShots = currentRally
-    ? session.shots
+    ? validShots
         .filter((s) => s.rallyId === currentRally.id && s.t <= t + 0.05)
         .sort((a, b) => a.t - b.t)
-    : session.shots.filter((s) => s.t <= t + 0.05).sort((a, b) => a.t - b.t)
+    : validShots.filter((s) => s.t <= t + 0.05).sort((a, b) => a.t - b.t)
 
   const frame = interpolateDemoFrame(session, t)
   const currentShot =
     frame.activeShot ??
     [...rallyShots].reverse()[0] ??
-    [...session.shots].reverse().find((s) => s.t <= t + 0.05) ??
+    [...validShots].reverse().find((s) => s.t <= t + 0.05) ??
     null
 
   const rallyTimeSec =

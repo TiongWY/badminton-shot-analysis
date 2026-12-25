@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { AnalysisPanels } from './components/AnalysisPanels'
 import { CourtBoard } from './components/CourtBoard'
 import { VideoStage } from './components/VideoStage'
-import { defaultNormalizedCorners } from './lib/calibration'
+import { defaultNormalizedCorners, isUsableCalibration } from './lib/calibration'
 import { useCamera } from './hooks/useCamera'
-import { useTrackingLoop } from './hooks/useTrackingLoop'
+import { emptyLiveRally, mergePlayerTrackUpdates, useTrackingLoop } from './hooks/useTrackingLoop'
 import { applyManualShot, recomputeRecoveries } from './lib/analysis'
 import { isInBounds } from './lib/court'
 import { demoDuration, generateDemoMatch } from './lib/demo/generateDemoMatch'
@@ -13,6 +13,8 @@ import { createId } from './lib/ids'
 import { deleteSession, listSessions, loadSession, saveSession } from './lib/persistence'
 import { classifyShot } from './lib/shotClassification'
 import { liveTacticalCue } from './lib/tactics'
+import { filterShotsWithinDuration, TRAJECTORY_VIEW_LABELS, type TrajectoryViewMode } from './lib/trajectoryView'
+import { estimateCourtCornersFromFrame } from './lib/tracking/autoCourt'
 import type {
   AnalysisTab,
   CourtFormat,
@@ -44,7 +46,9 @@ export default function App() {
   const [showCoverage, setShowCoverage] = useState(false)
   const [heatmapFilter, setHeatmapFilter] = useState<HeatmapFilter>({})
   const [calibrating, setCalibrating] = useState(false)
+  const [calibrated, setCalibrated] = useState(true)
   const [showBroadcast, setShowBroadcast] = useState(true)
+  const [trajectoryView, setTrajectoryView] = useState<TrajectoryViewMode>('rally')
   const [highlightShotId, setHighlightShotId] = useState<string | undefined>()
   const [tagging, setTagging] = useState(false)
   const [tagPoints, setTagPoints] = useState<Point[]>([])
@@ -55,12 +59,14 @@ export default function App() {
   const [saved, setSaved] = useState<Array<Pick<MatchSession, 'id' | 'name' | 'format' | 'createdAt'>>>([])
   const [status, setStatus] = useState('已載入內建範例球局，可直接檢視全部分析模組。')
   const uploadVideoRef = useRef<HTMLVideoElement | null>(null)
+  const uploadInputRef = useRef<HTMLInputElement | null>(null)
   const camera = useCamera(mode === 'camera')
   const [uploadDuration, setUploadDuration] = useState(30)
   const [uploadSize, setUploadSize] = useState({ width: 1280, height: 720 })
   const [mediaSource, setMediaSource] = useState<HTMLVideoElement | null>(null)
 
   const duration = mode === 'demo' ? demoDuration(session) : uploadDuration
+  const trackingReady = mode === 'demo' || calibrated
 
   useEffect(() => {
     void listSessions().then(setSaved).catch(() => undefined)
@@ -100,12 +106,31 @@ export default function App() {
       setUploadSize({ width: video.videoWidth || 1280, height: video.videoHeight || 720 })
       setMediaSource(video)
     }
+    let calibStarted = false
+    const onSeekedForCalib = () => {
+      tryAutoCalibrateFromVideo(video)
+      video.removeEventListener('seeked', onSeekedForCalib)
+    }
+    const onMetaCalib = () => {
+      onMeta()
+      if (calibStarted) return
+      calibStarted = true
+      // Sample a mid-clip frame so title cards are less likely to poison auto-calibration.
+      const target = Number.isFinite(video.duration) && video.duration > 4 ? Math.min(8, video.duration * 0.35) : 0.2
+      video.addEventListener('seeked', onSeekedForCalib)
+      try {
+        video.currentTime = target
+      } catch {
+        tryAutoCalibrateFromVideo(video)
+      }
+    }
     video.addEventListener('timeupdate', onTime)
-    video.addEventListener('loadedmetadata', onMeta)
-    if (video.readyState >= 1) onMeta()
+    video.addEventListener('loadedmetadata', onMetaCalib)
+    if (video.readyState >= 1) onMetaCalib()
     return () => {
       video.removeEventListener('timeupdate', onTime)
-      video.removeEventListener('loadedmetadata', onMeta)
+      video.removeEventListener('loadedmetadata', onMetaCalib)
+      video.removeEventListener('seeked', onSeekedForCalib)
     }
   }, [mode, uploadUrl])
 
@@ -115,39 +140,86 @@ export default function App() {
   }, [mode, camera.stream, camera.videoRef])
 
   const tracking = useTrackingLoop({
-    enabled: mode !== 'demo' && playing,
+    enabled: mode !== 'demo' && playing && trackingReady,
     source: mediaSource,
     sourceWidth: mode === 'camera' ? camera.width || 1280 : uploadSize.width,
     sourceHeight: mode === 'camera' ? camera.height || 720 : uploadSize.height,
     calibration: session.calibration,
     format,
-    rallyId: session.rallies[session.rallies.length - 1]?.id ?? 'live-rally',
+    mediaTime: time,
+    durationSec: duration,
+    calibrated: trackingReady,
   })
 
   useEffect(() => {
     if (mode === 'demo' || tracking.autoShots.length === 0) return
     setSession((prev) => {
-      const known = new Set(prev.shots.map((s) => `${s.t.toFixed(2)}-${s.landing.x.toFixed(2)}`))
-      const incoming = tracking.autoShots.filter(
-        (shot) => !known.has(`${shot.t.toFixed(2)}-${shot.landing.x.toFixed(2)}`),
-      )
+      const incoming = filterShotsWithinDuration(tracking.autoShots, duration).filter((shot) => {
+        const known = prev.shots.some(
+          (s) => Math.abs(s.t - shot.t) < 0.12 && Math.hypot(s.landing.x - shot.landing.x, s.landing.y - shot.landing.y) < 0.45,
+        )
+        return !known
+      })
       if (incoming.length === 0) return prev
-      const shots = [...prev.shots, ...incoming]
-      const next = { ...prev, shots }
+
+      const shots = filterShotsWithinDuration([...prev.shots, ...incoming], duration).sort((a, b) => a.t - b.t)
+      const rallyMap = new Map(prev.rallies.map((r) => [r.id, { ...r, shotIds: [...r.shotIds] }]))
+      for (const shot of incoming) {
+        const existing = rallyMap.get(shot.rallyId)
+        if (existing) {
+          if (!existing.shotIds.includes(shot.id)) existing.shotIds.push(shot.id)
+          existing.endT = Math.max(existing.endT, shot.t)
+          existing.startT = Math.min(existing.startT, shot.t)
+        } else {
+          const index = rallyMap.size + 1
+          rallyMap.set(shot.rallyId, {
+            id: shot.rallyId,
+            index,
+            shotIds: [shot.id],
+            winner: null,
+            pointLossCause: 'unknown',
+            startT: shot.t,
+            endT: shot.t,
+          })
+        }
+      }
+      const rallies = [...rallyMap.values()].sort((a, b) => a.startT - b.startT)
+      const next = { ...prev, shots, rallies }
       return { ...next, recoveries: recomputeRecoveries(next) }
     })
-  }, [mode, tracking.autoShots])
+  }, [mode, tracking.autoShots, duration])
 
-  const lastShot = [...session.shots].reverse().find((s) => s.t <= time + 0.05) ?? session.shots[session.shots.length - 1]
+  useEffect(() => {
+    if (mode === 'demo' || tracking.playerUpdates.length === 0) return
+    setSession((prev) => ({
+      ...prev,
+      tracks: mergePlayerTrackUpdates(prev.tracks, tracking.playerUpdates),
+    }))
+  }, [mode, tracking.playerUpdates])
+
+  useEffect(() => {
+    if (mode === 'demo') return
+    setSession((prev) => {
+      const filtered = filterShotsWithinDuration(prev.shots, duration)
+      if (filtered.length === prev.shots.length) return prev
+      const next = { ...prev, shots: filtered }
+      return { ...next, recoveries: recomputeRecoveries(next) }
+    })
+  }, [mode, duration])
+
+  const displayShots = filterShotsWithinDuration(session.shots, duration)
+  const lastShot = [...displayShots].reverse().find((s) => s.t <= time + 0.05) ?? displayShots[displayShots.length - 1]
   const lastRecovery = session.recoveries.find((r) => r.shotId === lastShot?.id)
-  const liveCue = lastShot
-    ? liveTacticalCue({
-        lastShotType: lastShot.type,
-        recoveryTimeSec: lastRecovery?.timeSec ?? (lastRecovery && !lastRecovery.recovered ? 1.8 : 0.7),
-        landingInBounds: lastShot.inBounds,
-        format,
-      })
-    : '等待第一拍開始，完成場地校正後即可分析。'
+  const liveCue = !trackingReady
+    ? '請先拖曳四角對齊球場，再按「完成校正」後才會開始追蹤與繪製球路。'
+    : lastShot
+      ? liveTacticalCue({
+          lastShotType: lastShot.type,
+          recoveryTimeSec: lastRecovery?.timeSec ?? (lastRecovery && !lastRecovery.recovered ? 1.8 : 0.7),
+          landingInBounds: lastShot.inBounds,
+          format,
+        })
+      : '等待第一拍開始，完成場地校正後即可分析。'
 
   const confidence =
     mode === 'demo'
@@ -167,40 +239,73 @@ export default function App() {
     }
   }
 
+  const freshLiveSession = (next: InputMode): MatchSession => ({
+    id: createId('session'),
+    name: next === 'camera' ? '即時鏡頭分析' : '上傳影片分析',
+    createdAt: Date.now(),
+    format,
+    mode: next,
+    calibration: { imageCorners: defaultNormalizedCorners() },
+    shots: [],
+    rallies: [emptyLiveRally(1)],
+    tracks: {},
+    recoveries: [],
+    score: { near: 0, far: 0 },
+  })
+
   const switchMode = (next: InputMode) => {
     setMode(next)
     setPlaying(next === 'demo')
     setTime(0)
-    setCalibrating(next !== 'demo')
+    setHighlightShotId(undefined)
     if (next === 'demo') {
+      setCalibrating(false)
+      setCalibrated(true)
       const demo = generateDemoMatch(format)
       setSession(demo)
       setStatus('已載入內建範例球局。')
     } else {
-      setSession({
-        id: createId('session'),
-        name: next === 'camera' ? '即時鏡頭分析' : '上傳影片分析',
-        createdAt: Date.now(),
-        format,
-        mode: next,
-        calibration: { imageCorners: defaultNormalizedCorners() },
-        shots: [],
-        rallies: [
-          {
-            id: 'live-rally',
-            index: 1,
-            shotIds: [],
-            winner: null,
-            pointLossCause: 'unknown',
-            startT: 0,
-            endT: 0,
-          },
-        ],
-        tracks: {},
-        recoveries: [],
-        score: { near: 0, far: 0 },
-      })
-      setStatus(next === 'camera' ? '請允許鏡頭權限，並拖曳四角完成場地校正。' : '請上傳影片並完成四點校正。')
+      setCalibrating(true)
+      setCalibrated(false)
+      setShowMovement(false)
+      setShowHeatmap(false)
+      setTrajectoryView('rally')
+      setSession(freshLiveSession(next))
+      setStatus(
+        next === 'camera'
+          ? '請允許鏡頭權限，拖曳四角對齊球場後按「完成校正」。'
+          : '請選擇影片，拖曳四角對齊球場後按「完成校正」才會開始分析。',
+      )
+    }
+  }
+
+  const openUploadPicker = () => {
+    if (mode !== 'upload') switchMode('upload')
+    // Defer so the input is mounted after mode switch.
+    requestAnimationFrame(() => uploadInputRef.current?.click())
+  }
+
+  const tryAutoCalibrateFromVideo = (video: HTMLVideoElement) => {
+    if (!video.videoWidth || !video.videoHeight) return
+    const canvas = document.createElement('canvas')
+    const w = Math.min(320, video.videoWidth)
+    const h = Math.round((w * video.videoHeight) / video.videoWidth)
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return
+    try {
+      ctx.drawImage(video, 0, 0, w, h)
+      const image = ctx.getImageData(0, 0, w, h)
+      const corners = estimateCourtCornersFromFrame(image.data, w, h)
+      if (!corners) {
+        setStatus('無法自動偵測場地線，請手動拖曳四角對齊球場後按「完成校正」。')
+        return
+      }
+      setSession((prev) => ({ ...prev, calibration: { imageCorners: corners } }))
+      setStatus('已依畫面綠色場地自動估測四角，請確認後按「完成校正」。')
+    } catch {
+      setStatus('自動場地估測失敗，請手動拖曳四角後按「完成校正」。')
     }
   }
 
@@ -211,11 +316,37 @@ export default function App() {
     setUploadUrl(url)
     setMode('upload')
     setPlaying(false)
-    setStatus(`已載入影片：${file.name}。可播放並進行自動追蹤或手動標記。`)
+    setCalibrating(true)
+    setCalibrated(false)
+    setShowMovement(false)
+    setShowHeatmap(false)
+    setTrajectoryView('rally')
+    setSession(freshLiveSession('upload'))
+    setTime(0)
+    setStatus(`已載入影片：${file.name}。正在估測場地四角…`)
+  }
+
+  const finishOrToggleCalibration = () => {
+    if (calibrating) {
+      if (!isUsableCalibration(session.calibration.imageCorners)) {
+        setStatus('校正四角距離過近或無效，請再對齊球場四角。')
+        return
+      }
+      setCalibrating(false)
+      setCalibrated(true)
+      setStatus('場地校正完成，可播放影片開始追蹤。2D 球場預設只顯示目前回合。')
+      return
+    }
+    setCalibrating(true)
+    setStatus('調整四角對齊球場後，請再按「完成校正」。')
   }
 
   const commitTag = () => {
     if (tagPoints.length < 2) return
+    if (!trackingReady) {
+      setStatus('請先完成場地校正再手動標記。')
+      return
+    }
     const origin = tagPoints[0]!
     const landing = tagPoints[1]!
     const classified = classifyShot({
@@ -231,7 +362,7 @@ export default function App() {
     const shot: Shot = {
       id: createId('manual'),
       rallyId,
-      t: time,
+      t: Math.min(time, duration),
       playerId: tagPlayer,
       type: tagType || classified.type,
       origin,
@@ -291,12 +422,24 @@ export default function App() {
             <button type="button" className={mode === 'camera' ? 'active' : ''} data-testid="mode-camera" onClick={() => switchMode('camera')}>
               即時鏡頭
             </button>
-            <button type="button" className={mode === 'upload' ? 'active' : ''} data-testid="mode-upload" onClick={() => switchMode('upload')}>
+            <button type="button" className={mode === 'upload' ? 'active' : ''} data-testid="mode-upload" onClick={openUploadPicker}>
               上傳影片
             </button>
           </div>
         </div>
       </header>
+
+      <input
+        ref={uploadInputRef}
+        data-testid="upload-input"
+        className="sr-only-file"
+        type="file"
+        accept="video/mp4,video/webm,video/quicktime,.mov,.mp4,.webm"
+        onChange={(e) => {
+          onUpload(e.target.files?.[0])
+          e.target.value = ''
+        }}
+      />
 
       <div className="cue-banner" data-testid="live-cue">
         {liveCue}
@@ -307,7 +450,7 @@ export default function App() {
         <section className="stage-col">
           <VideoStage
             mode={mode}
-            session={session}
+            session={{ ...session, shots: displayShots }}
             time={time}
             format={format}
             calibration={session.calibration}
@@ -318,6 +461,7 @@ export default function App() {
             cameraError={camera.error}
             trackingConfidence={confidence}
             showBroadcast={showBroadcast}
+            durationSec={duration}
             onCornersChange={(corners) =>
               setSession((prev) => ({ ...prev, calibration: { imageCorners: corners } }))
             }
@@ -362,7 +506,7 @@ export default function App() {
             >
               下一幀
             </button>
-            <button type="button" data-testid="toggle-calibration" onClick={() => setCalibrating((v) => !v)}>
+            <button type="button" data-testid="toggle-calibration" onClick={finishOrToggleCalibration}>
               {calibrating ? '完成校正' : '四點校正'}
             </button>
             {mode === 'camera' && (
@@ -383,15 +527,9 @@ export default function App() {
               </>
             )}
             {mode === 'upload' && (
-              <label className="file-btn">
+              <button type="button" className="file-btn" data-testid="choose-video" onClick={() => uploadInputRef.current?.click()}>
                 選擇影片
-                <input
-                  data-testid="upload-input"
-                  type="file"
-                  accept="video/mp4,video/webm,video/quicktime,.mov,.mp4,.webm"
-                  onChange={(e) => onUpload(e.target.files?.[0])}
-                />
-              </label>
+              </button>
             )}
           </div>
 
@@ -420,7 +558,7 @@ export default function App() {
                   title={`第 ${rally.index} 回合`}
                 />
               ))}
-              {session.shots.map((shot) => (
+              {displayShots.map((shot) => (
                 <span
                   key={shot.id}
                   className="marker shot"
@@ -430,6 +568,7 @@ export default function App() {
             </div>
             <p className="meta">
               {time.toFixed(2)}s / {duration.toFixed(2)}s · {speed}x
+              {!trackingReady ? ' · 等待場地校正' : ''}
             </p>
           </div>
 
@@ -470,8 +609,26 @@ export default function App() {
             <h2>2D 球場 · {format === 'singles' ? '單打邊線' : '雙打邊線'}</h2>
             <p>BWF 13.4m × {format === 'singles' ? '5.18m' : '6.1m'}</p>
           </div>
+          <div className="seg trajectory-view" role="group" aria-label="軌跡顯示範圍">
+            {(Object.keys(TRAJECTORY_VIEW_LABELS) as TrajectoryViewMode[]).map((id) => (
+              <button
+                key={id}
+                type="button"
+                className={trajectoryView === id ? 'active' : ''}
+                data-testid={`trajectory-view-${id}`}
+                onClick={() => setTrajectoryView(id)}
+              >
+                {TRAJECTORY_VIEW_LABELS[id]}
+              </button>
+            ))}
+          </div>
+          {!trackingReady && (
+            <p className="court-wait" data-testid="court-wait-calibration">
+              完成場地校正後才會繪製分析球路。
+            </p>
+          )}
           <CourtBoard
-            session={session}
+            session={{ ...session, shots: displayShots }}
             time={time}
             format={format}
             showHeatmap={showHeatmap}
@@ -479,9 +636,12 @@ export default function App() {
             showMovement={showMovement}
             showCoverage={showCoverage}
             highlightShotId={highlightShotId}
-            liveShuttle={mode === 'demo' ? null : tracking.snapshot.shuttle}
+            liveShuttle={mode === 'demo' || !trackingReady ? null : tracking.snapshot.shuttle}
             tagging={tagging}
             tagPoints={tagPoints}
+            showTrajectories={trackingReady}
+            trajectoryView={trajectoryView}
+            durationSec={duration}
             onCourtClick={(court) => {
               if (!tagging) return
               setTagPoints((prev) => (prev.length >= 2 ? [court] : [...prev, court]))
@@ -518,6 +678,8 @@ export default function App() {
                         setSession(loaded)
                         setFormat(loaded.format)
                         setMode(loaded.mode)
+                        setCalibrated(loaded.mode === 'demo')
+                        setCalibrating(loaded.mode !== 'demo')
                         setStatus(`已載入儲存球局：${loaded.name}`)
                       })
                     }}
@@ -536,7 +698,7 @@ export default function App() {
 
       <AnalysisPanels
         tab={tab}
-        session={session}
+        session={{ ...session, shots: displayShots }}
         format={format}
         heatmapFilter={heatmapFilter}
         showHeatmap={showHeatmap}

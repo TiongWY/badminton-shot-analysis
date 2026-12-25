@@ -12,12 +12,13 @@ interface Props {
   session: MatchSession
   time: number
   visible: boolean
+  durationSec?: number
 }
 
-export function BroadcastOverlay({ session, time, visible }: Props) {
+export function BroadcastOverlay({ session, time, visible, durationSec }: Props) {
   if (!visible) return null
 
-  const frame = buildBroadcastFrame(session, time)
+  const frame = buildBroadcastFrame(session, time, { durationSec })
   const shotTypeLabel = frame.shotType ? SHOT_LABELS[frame.shotType] : '—'
 
   return (
