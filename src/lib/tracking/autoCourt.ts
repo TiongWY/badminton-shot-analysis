@@ -1,6 +1,30 @@
-import type { Point } from '../../types'
+import type { Calibration, Point } from '../../types'
 import { isCourtGreenPixel } from './playScene'
 import { isUsableCalibration } from '../calibration'
+
+/**
+ * Sample the current video frame and estimate court corners.
+ * Returns null when the element is not ready or estimation fails.
+ */
+export function estimateCourtCornersFromVideo(
+  video: HTMLVideoElement,
+  maxWidth = 320,
+): Calibration['imageCorners'] | null {
+  if (!video.videoWidth || !video.videoHeight) return null
+  const canvas = document.createElement('canvas')
+  const w = Math.min(maxWidth, video.videoWidth)
+  const h = Math.max(1, Math.round((w * video.videoHeight) / video.videoWidth))
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return null
+  try {
+    ctx.drawImage(video, 0, 0, w, h)
+    return estimateCourtCornersFromFrame(ctx.getImageData(0, 0, w, h).data, w, h)
+  } catch {
+    return null
+  }
+}
 
 /**
  * Estimate the four court corners (normalized 0–1) from a broadcast-style frame

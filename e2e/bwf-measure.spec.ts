@@ -6,28 +6,35 @@ import fs from 'node:fs'
 const uploads = '/home/ubuntu/.cursor/projects/agent-repos-badminton-shot-analysis/uploads'
 const artifacts = '/opt/cursor/artifacts'
 
+function resolveClip(id: string, legacyName: string, freshName: string): string {
+  const fresh = path.join(uploads, freshName)
+  const legacy = path.join(uploads, legacyName)
+  if (fs.existsSync(fresh)) return fresh
+  return legacy
+}
+
 const clips = [
   {
     id: 'sRgBbJ2I4eg',
-    file: path.join(uploads, 'sRgBbJ2I4eg_9c2e.mp4'),
+    file: resolveClip('sRgBbJ2I4eg', 'sRgBbJ2I4eg_9c2e.mp4', 'sRgBbJ2I4eg_64e7.mp4'),
     format: 'doubles' as const,
     expectedDuration: 62.5,
   },
   {
     id: '3SW8ODk4O3c',
-    file: path.join(uploads, '3SW8ODk4O3c_2b76.mp4'),
+    file: resolveClip('3SW8ODk4O3c', '3SW8ODk4O3c_2b76.mp4', '3SW8ODk4O3c_41ba.mp4'),
     format: 'doubles' as const,
     expectedDuration: 48.1,
   },
   {
     id: 'MbY6M9sZSnI',
-    file: path.join(uploads, 'MbY6M9sZSnI_4926.mp4'),
+    file: resolveClip('MbY6M9sZSnI', 'MbY6M9sZSnI_4926.mp4', 'MbY6M9sZSnI_6a83.mp4'),
     format: 'singles' as const,
     expectedDuration: 41.3,
   },
 ]
 
-async function uploadAndCalibrate(page: Page, file: string, format: 'singles' | 'doubles') {
+async function uploadAndAutoCalibrate(page: Page, file: string, format: 'singles' | 'doubles') {
   await page.goto('/')
   if (format === 'doubles') await page.getByTestId('format-doubles').click()
   else await page.getByTestId('format-singles').click()
@@ -38,13 +45,10 @@ async function uploadAndCalibrate(page: Page, file: string, format: 'singles' | 
   await chooser.setFiles(file)
 
   await expect(page.getByTestId('upload-video')).toBeVisible()
-  await expect(page.getByTestId('court-wait-calibration')).toBeVisible()
-  await expect(page.getByTestId('calibration-handle-0')).toBeVisible()
-  // Wait for auto court estimation from a mid-clip frame.
-  await page.waitForTimeout(1200)
-
-  await page.getByTestId('toggle-calibration').click()
-  await expect(page.getByTestId('court-wait-calibration')).toHaveCount(0)
+  // Successful auto-calibration finishes without pressing 「完成校正」.
+  await expect(page.getByTestId('court-wait-calibration')).toHaveCount(0, { timeout: 8000 })
+  await expect(page.getByTestId('toggle-calibration')).toHaveText('四點校正')
+  await expect(page.getByTestId('calibration-handle-0')).toHaveCount(0)
 }
 
 async function playThrough(page: Page, durationSec: number) {
@@ -133,7 +137,21 @@ test.describe('BWF clip measurement', () => {
         fs.copyFileSync(beforeSrc, path.join(artifacts, 'court-before-user-scribble.png'))
       }
 
-      await uploadAndCalibrate(page, clip.file, clip.format)
+      await uploadAndAutoCalibrate(page, clip.file, clip.format)
+      await page.getByTestId('video-stage').screenshot({
+        path: path.join(artifacts, `auto-calibrated-stage-${clip.id}.png`),
+      })
+      await page.locator('.court-col').screenshot({
+        path: path.join(artifacts, `auto-calibrated-court-panel-${clip.id}.png`),
+      })
+      // Manual correction still available after auto-complete.
+      await page.getByTestId('toggle-calibration').click()
+      await expect(page.getByTestId('calibration-handle-0')).toBeVisible()
+      await page.getByTestId('video-stage').screenshot({
+        path: path.join(artifacts, `manual-adjust-after-auto-${clip.id}.png`),
+      })
+      await page.getByTestId('toggle-calibration').click()
+      await expect(page.getByTestId('calibration-handle-0')).toHaveCount(0)
       await page.getByTestId('court-canvas').screenshot({
         path: path.join(artifacts, `court-after-calibrated-empty-${clip.id}.png`),
       })

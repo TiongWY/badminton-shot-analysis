@@ -14,9 +14,10 @@ import { deleteSession, listSessions, loadSession, saveSession } from './lib/per
 import { classifyShot } from './lib/shotClassification'
 import { liveTacticalCue } from './lib/tactics'
 import { filterShotsWithinDuration, TRAJECTORY_VIEW_LABELS, type TrajectoryViewMode } from './lib/trajectoryView'
-import { estimateCourtCornersFromFrame } from './lib/tracking/autoCourt'
+import { estimateCourtCornersFromVideo } from './lib/tracking/autoCourt'
 import type {
   AnalysisTab,
+  Calibration,
   CourtFormat,
   HeatmapFilter,
   InputMode,
@@ -108,8 +109,15 @@ export default function App() {
     }
     let calibStarted = false
     const onSeekedForCalib = () => {
-      tryAutoCalibrateFromVideo(video)
+      applyAutoCalibration(estimateCourtCornersFromVideo(video), 'upload')
       video.removeEventListener('seeked', onSeekedForCalib)
+      // Return to the start after sampling a mid-clip frame.
+      try {
+        video.currentTime = 0
+        setTime(0)
+      } catch {
+        // Ignore seek errors on unfinished media.
+      }
     }
     const onMetaCalib = () => {
       onMeta()
@@ -121,7 +129,7 @@ export default function App() {
       try {
         video.currentTime = target
       } catch {
-        tryAutoCalibrateFromVideo(video)
+        applyAutoCalibration(estimateCourtCornersFromVideo(video), 'upload')
       }
     }
     video.addEventListener('timeupdate', onTime)
@@ -138,6 +146,41 @@ export default function App() {
     if (mode === 'camera') setMediaSource(camera.videoRef.current)
     else if (mode !== 'upload') setMediaSource(null)
   }, [mode, camera.stream, camera.videoRef])
+
+  // Live camera: attempt automatic court calibration once frames are available.
+  useEffect(() => {
+    if (mode !== 'camera' || !camera.stream || calibrated) return
+    const video = camera.videoRef.current
+    if (!video) return
+
+    let cancelled = false
+    let attempts = 0
+    const maxAttempts = 20
+
+    const tryCalibrate = () => {
+      if (cancelled) return
+      if (video.videoWidth < 8 || video.readyState < 2) {
+        attempts += 1
+        if (attempts < maxAttempts) window.setTimeout(tryCalibrate, 150)
+        else applyAutoCalibration(null, 'camera')
+        return
+      }
+      const corners = estimateCourtCornersFromVideo(video)
+      if (corners) {
+        applyAutoCalibration(corners, 'camera')
+        return
+      }
+      attempts += 1
+      if (attempts < maxAttempts) window.setTimeout(tryCalibrate, 200)
+      else applyAutoCalibration(null, 'camera')
+    }
+
+    const timer = window.setTimeout(tryCalibrate, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [mode, camera.stream, calibrated, camera.videoRef])
 
   const tracking = useTrackingLoop({
     enabled: mode !== 'demo' && playing && trackingReady,
@@ -211,7 +254,7 @@ export default function App() {
   const lastShot = [...displayShots].reverse().find((s) => s.t <= time + 0.05) ?? displayShots[displayShots.length - 1]
   const lastRecovery = session.recoveries.find((r) => r.shotId === lastShot?.id)
   const liveCue = !trackingReady
-    ? '請先拖曳四角對齊球場，再按「完成校正」後才會開始追蹤與繪製球路。'
+    ? '正在自動估測場地，或請拖曳四角後按「完成校正」才會開始追蹤與繪製球路。'
     : lastShot
       ? liveTacticalCue({
           lastShotType: lastShot.type,
@@ -219,7 +262,7 @@ export default function App() {
           landingInBounds: lastShot.inBounds,
           format,
         })
-      : '等待第一拍開始，完成場地校正後即可分析。'
+      : '等待第一拍開始；場地已校正後即可分析。'
 
   const confidence =
     mode === 'demo'
@@ -273,8 +316,8 @@ export default function App() {
       setSession(freshLiveSession(next))
       setStatus(
         next === 'camera'
-          ? '請允許鏡頭權限，拖曳四角對齊球場後按「完成校正」。'
-          : '請選擇影片，拖曳四角對齊球場後按「完成校正」才會開始分析。',
+          ? '請允許鏡頭權限，系統會自動估測場地；失敗時請拖曳四角後按「完成校正」。'
+          : '請選擇影片，系統會自動估測場地；失敗時請拖曳四角後按「完成校正」。',
       )
     }
   }
@@ -285,28 +328,30 @@ export default function App() {
     requestAnimationFrame(() => uploadInputRef.current?.click())
   }
 
-  const tryAutoCalibrateFromVideo = (video: HTMLVideoElement) => {
-    if (!video.videoWidth || !video.videoHeight) return
-    const canvas = document.createElement('canvas')
-    const w = Math.min(320, video.videoWidth)
-    const h = Math.round((w * video.videoHeight) / video.videoWidth)
-    canvas.width = w
-    canvas.height = h
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) return
-    try {
-      ctx.drawImage(video, 0, 0, w, h)
-      const image = ctx.getImageData(0, 0, w, h)
-      const corners = estimateCourtCornersFromFrame(image.data, w, h)
-      if (!corners) {
-        setStatus('無法自動偵測場地線，請手動拖曳四角對齊球場後按「完成校正」。')
-        return
-      }
-      setSession((prev) => ({ ...prev, calibration: { imageCorners: corners } }))
-      setStatus('已依畫面綠色場地自動估測四角，請確認後按「完成校正」。')
-    } catch {
-      setStatus('自動場地估測失敗，請手動拖曳四角後按「完成校正」。')
+  /** Apply auto court corners. On success, calibration finishes immediately. */
+  const applyAutoCalibration = (
+    corners: Calibration['imageCorners'] | null,
+    source: 'upload' | 'camera',
+  ): boolean => {
+    if (!corners || !isUsableCalibration(corners)) {
+      setCalibrating(true)
+      setCalibrated(false)
+      setStatus(
+        source === 'camera'
+          ? '無法自動偵測場地線，請手動拖曳四角對齊球場後按「完成校正」。'
+          : '無法自動偵測場地線，請手動拖曳四角對齊球場後按「完成校正」。',
+      )
+      return false
     }
+    setSession((prev) => ({ ...prev, calibration: { imageCorners: corners } }))
+    setCalibrating(false)
+    setCalibrated(true)
+    setStatus(
+      source === 'camera'
+        ? '已自動完成場地校正，可直接開始追蹤。若四角未對齊可再按「四點校正」微調。'
+        : '已自動完成場地校正，可直接播放開始追蹤。若四角未對齊可再按「四點校正」微調。',
+    )
+    return true
   }
 
   const onUpload = (file: File | undefined) => {
@@ -323,7 +368,7 @@ export default function App() {
     setTrajectoryView('rally')
     setSession(freshLiveSession('upload'))
     setTime(0)
-    setStatus(`已載入影片：${file.name}。正在估測場地四角…`)
+    setStatus(`已載入影片：${file.name}。正在自動估測場地四角…`)
   }
 
   const finishOrToggleCalibration = () => {
@@ -334,9 +379,10 @@ export default function App() {
       }
       setCalibrating(false)
       setCalibrated(true)
-      setStatus('場地校正完成，可播放影片開始追蹤。2D 球場預設只顯示目前回合。')
+      setStatus('場地校正完成，可播放開始追蹤。2D 球場預設只顯示目前回合。')
       return
     }
+    // Re-open handles for manual fine-tuning without clearing calibrated state.
     setCalibrating(true)
     setStatus('調整四角對齊球場後，請再按「完成校正」。')
   }

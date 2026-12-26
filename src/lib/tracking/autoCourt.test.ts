@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { estimateCourtCornersFromFrame } from './autoCourt'
+import { estimateCourtCornersFromFrame, estimateCourtCornersFromVideo } from './autoCourt'
 import { isUsableCalibration } from '../calibration'
 
 function paintCourtFrame(width: number, height: number): Uint8ClampedArray {
@@ -50,5 +50,13 @@ describe('estimateCourtCornersFromFrame', () => {
       data[i + 3] = 255
     }
     expect(estimateCourtCornersFromFrame(data, w, h)).toBeNull()
+  })
+
+  it('returns null when the video element has no dimensions yet', () => {
+    const video = {
+      videoWidth: 0,
+      videoHeight: 0,
+    } as HTMLVideoElement
+    expect(estimateCourtCornersFromVideo(video)).toBeNull()
   })
 })
