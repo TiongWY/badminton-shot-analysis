@@ -45,4 +45,34 @@ describe('trackFrame', () => {
     expect(result.confidence).toBeGreaterThan(0.3)
     expect(result.shuttle!.x).toBeGreaterThan(20)
   })
+
+  it('does not treat large player-sized motion as a shuttle', () => {
+    const w = 80
+    const h = 48
+    const state = createTrackerState()
+    const first = frame(w, h, (data) => fillRect(data, w, 20, 18, 12, 16, [15, 15, 15]))
+    trackFrame(state, first, w, h)
+    const second = frame(w, h, (data) => fillRect(data, w, 34, 20, 12, 16, [18, 18, 18]))
+    const result = trackFrame(state, second, w, h)
+    expect(result.shuttle).toBeNull()
+    expect(result.confidence).toBe(0)
+    expect(result.players.length).toBeGreaterThan(0)
+  })
+
+  it('ignores shuttle candidates outside the court mask', () => {
+    const w = 80
+    const h = 48
+    const state = createTrackerState()
+    const mask = [
+      { x: 20, y: 40 },
+      { x: 60, y: 40 },
+      { x: 55, y: 8 },
+      { x: 25, y: 8 },
+    ]
+    const first = frame(w, h, (data) => fillRect(data, w, 2, 2, 3, 3, [255, 255, 255]))
+    trackFrame(state, first, w, h, { courtMask: mask })
+    const second = frame(w, h, (data) => fillRect(data, w, 6, 4, 3, 3, [255, 255, 255]))
+    const result = trackFrame(state, second, w, h, { courtMask: mask })
+    expect(result.shuttle).toBeNull()
+  })
 })

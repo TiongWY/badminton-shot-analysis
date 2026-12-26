@@ -25,6 +25,7 @@ interface Props {
   cameraError: string | null
   trackingConfidence: number
   showBroadcast: boolean
+  durationSec?: number
   onCornersChange: (corners: Calibration['imageCorners']) => void
   onStageClick?: (image: Point, court: Point | null) => void
 }
@@ -42,6 +43,7 @@ export function VideoStage({
   cameraError,
   trackingConfidence,
   showBroadcast,
+  durationSec,
   onCornersChange,
   onStageClick,
 }: Props) {
@@ -185,7 +187,12 @@ export function VideoStage({
             />
           ))}
       </div>
-      <BroadcastOverlay session={session} time={time} visible={showBroadcast} />
+      <BroadcastOverlay
+        session={session}
+        time={time}
+        visible={showBroadcast}
+        durationSec={durationSec}
+      />
       <div
         className={`confidence-chip ${showBroadcast ? 'with-broadcast' : ''}`}
         data-testid="tracking-confidence"

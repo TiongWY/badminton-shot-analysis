@@ -11,10 +11,16 @@ export interface TrackerState {
   prevGray: Uint8ClampedArray | null
   lastShuttle: Blob | null
   lastPlayers: Blob[]
+  missStreak: number
+}
+
+export interface TrackFrameOptions {
+  /** Optional polygon (image pixels) limiting shuttle search to the court. */
+  courtMask?: Array<{ x: number; y: number }> | null
 }
 
 export function createTrackerState(): TrackerState {
-  return { prevGray: null, lastShuttle: null, lastPlayers: [] }
+  return { prevGray: null, lastShuttle: null, lastPlayers: [], missStreak: 0 }
 }
 
 export function toGrayscale(data: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
@@ -30,6 +36,7 @@ export function trackFrame(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
+  options: TrackFrameOptions = {},
 ): { shuttle: Blob | null; players: Blob[]; confidence: number } {
   const gray = toGrayscale(rgba, width, height)
   if (!state.prevGray) {
@@ -43,28 +50,58 @@ export function trackFrame(
   }
   state.prevGray = gray
 
-  const blobs = extractBlobs(motion, gray, width, height, 18)
+  const blobs = extractBlobs(motion, gray, width, height, 22)
   blobs.sort((a, b) => b.area - a.area)
 
-  const players = blobs.filter((b) => b.area >= 28).slice(0, 4)
+  const players = blobs.filter((b) => b.area >= 32 && b.area <= 220).slice(0, 4)
+  const playerZones = players.map((p) => ({ x: p.x, y: p.y, r: Math.sqrt(p.area) * 1.8 }))
+
   const shuttleCandidates = blobs
-    .filter((b) => b.area >= 2 && b.area <= 26 && b.brightness >= 140)
+    .filter((b) => b.area >= 2 && b.area <= 20 && b.brightness >= 145)
+    .filter((b) => !options.courtMask || pointInPolygon(b, options.courtMask))
+    .filter((b) => !playerZones.some((z) => Math.hypot(b.x - z.x, b.y - z.y) < z.r * 0.85))
     .map((b) => {
       const prev = state.lastShuttle
       const speed = prev ? Math.hypot(b.x - prev.x, b.y - prev.y) : 0
-      return { blob: { ...b, vx: prev ? b.x - prev.x : 0, vy: prev ? b.y - prev.y : 0 }, speed }
+      const continuity =
+        prev != null
+          ? Math.max(0, 1 - Math.hypot(b.x - (prev.x + prev.vx), b.y - (prev.y + prev.vy)) / 28)
+          : 0.15
+      const score = speed * 1.4 + b.brightness / 50 + continuity * 8 - b.area * 0.08
+      return {
+        blob: {
+          ...b,
+          vx: prev ? b.x - prev.x : 0,
+          vy: prev ? b.y - prev.y : 0,
+        },
+        speed,
+        score,
+      }
     })
-    .sort((a, b) => b.speed + b.blob.brightness / 40 - (a.speed + a.blob.brightness / 40))
+    .filter((c) => {
+      // Prefer a moving shuttle; allow a stationary bright speck only briefly after a hit.
+      if (state.lastShuttle) return c.speed >= 0.9 || c.blob.brightness >= 190
+      return c.speed >= 1.8 || c.blob.brightness >= 200
+    })
+    .sort((a, b) => b.score - a.score)
 
   const shuttle = shuttleCandidates[0]?.blob ?? null
-  state.lastShuttle = shuttle
+  if (shuttle) {
+    state.lastShuttle = shuttle
+    state.missStreak = 0
+  } else {
+    state.missStreak += 1
+    if (state.missStreak > 8) state.lastShuttle = null
+  }
   state.lastPlayers = players
 
+  const best = shuttleCandidates[0]
   const confidence = shuttle
-    ? Math.min(0.95, 0.35 + shuttle.brightness / 400 + Math.min(0.3, (shuttleCandidates[0]?.speed ?? 0) / 40))
-    : players.length > 0
-      ? 0.28
-      : 0.08
+    ? Math.min(
+        0.95,
+        0.28 + shuttle.brightness / 450 + Math.min(0.35, (best?.speed ?? 0) / 35) + Math.min(0.2, (best?.score ?? 0) / 40),
+      )
+    : 0
 
   return { shuttle, players, confidence }
 }
@@ -124,4 +161,17 @@ function extractBlobs(
     }
   }
   return blobs
+}
+
+function pointInPolygon(point: { x: number; y: number }, polygon: Array<{ x: number; y: number }>): boolean {
+  let inside = false
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+    const pi = polygon[i]!
+    const pj = polygon[j]!
+    const intersect =
+      pi.y > point.y !== pj.y > point.y &&
+      point.x < ((pj.x - pi.x) * (point.y - pi.y)) / (pj.y - pi.y + 1e-9) + pi.x
+    if (intersect) inside = !inside
+  }
+  return inside
 }

@@ -168,7 +168,12 @@ export function AnalysisPanels(props: Props) {
             {activePlayers(props.format).map((id) => (
               <article key={id} className="stat-card">
                 <h3>{PLAYER_LABELS[id]}</h3>
-                <p>移動距離 {distances[id]?.toFixed(1) ?? '0.0'} m</p>
+                <p>
+                  移動距離{' '}
+                  {session.tracks[id]?.samples?.length
+                    ? `${(distances[id] ?? 0).toFixed(1)} m`
+                    : '尚無追蹤'}
+                </p>
                 <p>
                   平均回中{' '}
                   {avgRecovery(session, id)}

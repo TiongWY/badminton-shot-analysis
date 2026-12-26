@@ -89,17 +89,19 @@ export function drawTrajectories(
     ctx.globalAlpha = highlightId && shot.id !== highlightId ? 0.28 : 0.9
     ctx.lineWidth = highlightId === shot.id ? 3 : 1.8
     ctx.beginPath()
-    const pts = shot.trajectory.length > 0 ? shot.trajectory : [shot.origin, shot.landing]
-    pts.forEach((p, i) => {
-      const c = courtToCanvas(p, width, height)
-      if (i === 0) ctx.moveTo(c.x, c.y)
-      else ctx.lineTo(c.x, c.y)
-    })
-    ctx.stroke()
+    // Draw a clean origin→landing stroke. Dense noisy sample polylines make the
+    // 2D court unreadable even with only a handful of detected shots.
+    const origin = courtToCanvas(shot.origin, width, height)
     const land = courtToCanvas(shot.landing, width, height)
+    ctx.moveTo(origin.x, origin.y)
+    ctx.lineTo(land.x, land.y)
+    ctx.stroke()
     ctx.fillStyle = color
     ctx.beginPath()
     ctx.arc(land.x, land.y, 3.2, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.beginPath()
+    ctx.arc(origin.x, origin.y, 2.4, 0, Math.PI * 2)
     ctx.fill()
   }
   ctx.globalAlpha = 1

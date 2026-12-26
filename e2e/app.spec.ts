@@ -86,15 +86,42 @@ test.describe('羽球球路即時分析', () => {
   test('uploads a video and runs the canvas analysis flow', async ({ page }) => {
     const errors = await collectErrors(page)
     await page.goto('/')
+    const fileChooserPromise = page.waitForEvent('filechooser')
     await page.getByTestId('mode-upload').click()
-    await expect(page.getByTestId('upload-input')).toBeVisible()
-    await page.getByTestId('upload-input').setInputFiles(fixture)
+    const chooser = await fileChooserPromise
+    await chooser.setFiles(fixture)
     await expect(page.getByTestId('upload-video')).toBeVisible()
+    // Auto-calibration may succeed (handles hide) or fail (manual confirm).
+    await page.waitForTimeout(1500)
+    const waiting = page.getByTestId('court-wait-calibration')
+    if ((await waiting.count()) > 0) {
+      await expect(page.getByTestId('calibration-handle-0')).toBeVisible()
+      await page.getByTestId('toggle-calibration').click()
+    }
+    await expect(waiting).toHaveCount(0)
+    await expect(page.getByTestId('toggle-calibration')).toHaveText('四點校正')
+    await expect(page.getByTestId('trajectory-view-rally')).toHaveClass(/active/)
+    // Manual correction remains available after calibration.
+    await page.getByTestId('toggle-calibration').click()
+    await expect(page.getByTestId('calibration-handle-0')).toBeVisible()
+    await page.getByTestId('toggle-calibration').click()
+    await expect(page.getByTestId('calibration-handle-0')).toHaveCount(0)
     await page.getByTestId('play-pause').click()
     await page.waitForTimeout(800)
     await expect(page.getByTestId('tracking-confidence')).toBeVisible()
     await page.getByTestId('tab-tactics').click()
     await expect(page.getByTestId('tactics-report')).toBeVisible()
+    expect(errors, errors.join('\n')).toEqual([])
+  })
+
+  test('supports trajectory view modes on the 2D court', async ({ page }) => {
+    const errors = await collectErrors(page)
+    await page.goto('/')
+    await expect(page.getByTestId('trajectory-view-rally')).toHaveClass(/active/)
+    await page.getByTestId('trajectory-view-shot').click()
+    await expect(page.getByTestId('trajectory-view-shot')).toHaveClass(/active/)
+    await page.getByTestId('trajectory-view-all').click()
+    await expect(page.getByTestId('trajectory-view-all')).toHaveClass(/active/)
     expect(errors, errors.join('\n')).toEqual([])
   })
 
@@ -108,6 +135,45 @@ test.describe('羽球球路即時分析', () => {
     if (await fallback.count()) {
       await expect(fallback).toContainText(/鏡頭|範例|影片/)
     }
+    expect(errors.filter((e) => !/getUserMedia|Permission|NotAllowed|camera/i.test(e))).toEqual([])
+  })
+
+  test('camera mode auto-completes calibration from a green court stream', async ({ page }) => {
+    const errors = await collectErrors(page)
+    await page.addInitScript(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 320
+      canvas.height = 180
+      const ctx = canvas.getContext('2d')
+      if (ctx) {
+        ctx.fillStyle = '#101820'
+        ctx.fillRect(0, 0, 320, 180)
+        ctx.fillStyle = '#1c7a3a'
+        ctx.beginPath()
+        ctx.moveTo(40, 160)
+        ctx.lineTo(280, 160)
+        ctx.lineTo(250, 30)
+        ctx.lineTo(70, 30)
+        ctx.closePath()
+        ctx.fill()
+      }
+      const stream = canvas.captureStream(15)
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: {
+          getUserMedia: async () => stream,
+        },
+      })
+    })
+    await page.goto('/')
+    await page.getByTestId('mode-camera').click()
+    await expect(page.getByTestId('camera-video')).toBeVisible()
+    await expect(page.getByTestId('court-wait-calibration')).toHaveCount(0, { timeout: 8000 })
+    await expect(page.getByTestId('toggle-calibration')).toHaveText('四點校正')
+    await page.getByTestId('toggle-calibration').click()
+    await expect(page.getByTestId('calibration-handle-0')).toBeVisible()
+    await page.getByTestId('toggle-calibration').click()
+    await expect(page.getByTestId('calibration-handle-0')).toHaveCount(0)
     expect(errors.filter((e) => !/getUserMedia|Permission|NotAllowed|camera/i.test(e))).toEqual([])
   })
 

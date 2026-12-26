@@ -68,7 +68,7 @@ describe('formatters', () => {
     expect(formatSpeedKmh(177.4)).toBe('177')
     expect(formatSpeedKmh(null)).toBe('—')
     expect(formatDistanceM(74.34)).toBe('74.3 m')
-    expect(formatDistanceM(null)).toBe('—')
+    expect(formatDistanceM(null)).toBe('尚無追蹤')
   })
 })
 
